@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use this artifact, please cite the paper."
+title: "CLEAN-Retrain: research artifact"
+version: "1.5"
+date-released: 2026-10-27
+license: MIT
+authors:
+  - name: "Anonymous (withheld for review)"   # replace with the author list after acceptance
+preferred-citation:
+  type: article
+  title: "When Retraining Launders Pipeline Bugs: Measuring and Preventing Silent Fault Absorption in Automated MLOps"
+  authors:
+    - name: "Anonymous (withheld for review)"
+  year: 2026

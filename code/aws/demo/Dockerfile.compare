@@ -1,0 +1,8 @@
+# Build from the repository root:
+#   docker build --platform linux/amd64 -f aws/demo/Dockerfile.compare -t <repo>:v1 .
+# scikit-learn is pinned to 1.2.1 to match the SageMaker scikit-learn 1.2-1 training container (Part 2).
+FROM python:3.10-slim
+ENV PYTHONPATH=/opt/program PYTHONUNBUFFERED=1
+RUN pip install --no-cache-dir numpy==1.24.4 pandas==1.5.3 scikit-learn==1.2.1 joblib==1.2.0
+COPY clean_retrain /opt/program/clean_retrain
+COPY aws/compare_entrypoint.py aws/stage_b_eval.py aws/retrain/my_features.py /opt/program/

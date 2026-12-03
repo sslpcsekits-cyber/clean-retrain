@@ -1,0 +1,438 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  CLEAN-Retrain reference stack: KMS key, versioned S3 buckets (raw with Object Lock),
+  ECR repositories with immutable tags, DynamoDB tables, IAM roles, Lambda functions,
+  SNS incident topic and the Step Functions controller.
+  Deploy with: aws cloudformation package ... && aws cloudformation deploy ... (see the guide).
+
+Parameters:
+  Prefix:
+    Type: String
+    Default: clean-retrain
+    AllowedPattern: "[a-z][a-z0-9-]{2,20}"
+  AlertEmail:
+    Type: String
+    Description: Email address that receives incident notifications (confirm the subscription email).
+  RawRetentionDays:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    Description: Object Lock retention for raw batches. Keep it short for a demo.
+  ReplayInstanceType:
+    Type: String
+    Default: ml.t3.medium
+  RetrainPipelineName:
+    Type: String
+    Default: clean-retrain
+
+Resources:
+  # ------------------------------------------------------------ encryption
+  Key:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub "${Prefix} data key"
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountAdmin
+            Effect: Allow
+            Principal: { AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root" }
+            Action: "kms:*"
+            Resource: "*"
+  KeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub "alias/${Prefix}"
+      TargetKeyId: !Ref Key
+
+  # ------------------------------------------------------------ storage
+  RawBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      ObjectLockEnabled: true
+      ObjectLockConfiguration:
+        ObjectLockEnabled: Enabled
+        Rule:
+          DefaultRetention: { Mode: GOVERNANCE, Days: !Ref RawRetentionDays }
+      VersioningConfiguration: { Status: Enabled }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: "aws:kms", KMSMasterKeyID: !GetAtt Key.Arn }
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        { BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true }
+
+  ReplayBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      VersioningConfiguration: { Status: Enabled }
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-replay
+            Status: Enabled
+            ExpirationInDays: 30
+            NoncurrentVersionExpiration: { NoncurrentDays: 1 }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: "aws:kms", KMSMasterKeyID: !GetAtt Key.Arn }
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        { BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true }
+
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      VersioningConfiguration: { Status: Enabled }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: "aws:kms", KMSMasterKeyID: !GetAtt Key.Arn }
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        { BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true }
+
+  PipelineRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub "${Prefix}/pipeline"
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration: { ScanOnPush: true }
+  CompareRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub "${Prefix}/compare"
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration: { ScanOnPush: true }
+
+  DecisionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${Prefix}-decisions"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: pk, AttributeType: S }]
+      KeySchema: [{ AttributeName: pk, KeyType: HASH }]
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      SSESpecification: { SSEEnabled: true, SSEType: KMS, KMSMasterKeyId: !GetAtt Key.Arn }
+  LocksTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${Prefix}-locks"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: pk, AttributeType: S }]
+      KeySchema: [{ AttributeName: pk, KeyType: HASH }]
+      TimeToLiveSpecification: { AttributeName: expires_at, Enabled: true }
+      SSESpecification: { SSEEnabled: true, SSEType: KMS, KMSMasterKeyId: !GetAtt Key.Arn }
+  BreakerTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${Prefix}-breaker"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      TimeToLiveSpecification: { AttributeName: expires_at, Enabled: true }
+      SSESpecification: { SSEEnabled: true, SSEType: KMS, KMSMasterKeyId: !GetAtt Key.Arn }
+  RegistryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${Prefix}-registry"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      SSESpecification: { SSEEnabled: true, SSEType: KMS, KMSMasterKeyId: !GetAtt Key.Arn }
+
+  IncidentTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${Prefix}-incidents"
+      Subscription: [{ Protocol: email, Endpoint: !Ref AlertEmail }]
+
+  # ------------------------------------------------------------ IAM
+  SageMakerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${Prefix}-sagemaker-${AWS::Region}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: sagemaker.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: clean-retrain-sagemaker
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:ListBucket, s3:GetBucketLocation]
+                Resource:
+                  - !GetAtt ReplayBucket.Arn
+                  - !Sub "${ReplayBucket.Arn}/*"
+                  - !GetAtt ArtifactsBucket.Arn
+                  - !Sub "${ArtifactsBucket.Arn}/*"
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt Key.Arn
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+                Resource: [!GetAtt PipelineRepo.Arn, !GetAtt CompareRepo.Arn]
+              - Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogStreams,
+                         cloudwatch:PutMetricData]
+                Resource: "*"
+              # Needed only for Part 2 (SageMaker Pipelines runs training/processing/registration as this role)
+              - Effect: Allow
+                Action: [sagemaker:CreateTrainingJob, sagemaker:CreateProcessingJob, sagemaker:CreateModelPackage,
+                         sagemaker:CreateModelPackageGroup, sagemaker:Describe*, sagemaker:List*,
+                         sagemaker:AddTags, sagemaker:Stop*]
+                Resource: "*"
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${Prefix}-sagemaker-${AWS::Region}"
+                Condition: { StringEquals: { "iam:PassedToService": sagemaker.amazonaws.com } }
+              - Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+                Resource: !Sub "arn:aws:ecr:${AWS::Region}:*:repository/*"   # AWS-owned framework images
+
+  LambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]
+      Policies:
+        - PolicyName: clean-retrain-lambda
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:Query]
+                Resource:
+                  [!GetAtt DecisionsTable.Arn, !GetAtt LocksTable.Arn, !GetAtt BreakerTable.Arn, !GetAtt RegistryTable.Arn]
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:GetObjectTagging, s3:GetObjectVersionTagging]
+                Resource: !Sub "${RawBucket.Arn}/*"
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:PutObjectTagging]
+                Resource: !Sub "${ReplayBucket.Arn}/*"
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey]
+                Resource: !GetAtt Key.Arn
+
+  # ------------------------------------------------------------ Lambda
+  SnapshotFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${Prefix}-snapshot"
+      Runtime: python3.12
+      Handler: snapshot_lambda.handler
+      Code: .
+      Role: !GetAtt LambdaRole.Arn
+      Timeout: 300
+      MemorySize: 512
+      Environment: { Variables: { REPLAY_BUCKET: !Ref ReplayBucket } }
+
+  ResolveVersionsFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${Prefix}-resolve-versions"
+      Runtime: python3.12
+      Handler: controller_lambda.resolve_versions
+      Code: .
+      Role: !GetAtt LambdaRole.Arn
+      Timeout: 30
+      Environment:
+        Variables:
+          DECISIONS_TABLE: !Ref DecisionsTable
+          LOCKS_TABLE: !Ref LocksTable
+          BREAKER_TABLE: !Ref BreakerTable
+          REGISTRY_TABLE: !Ref RegistryTable
+  CheckIdempotencyFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${Prefix}-check-idempotency"
+      Runtime: python3.12
+      Handler: controller_lambda.check_idempotency
+      Code: .
+      Role: !GetAtt LambdaRole.Arn
+      Timeout: 30
+      Environment:
+        Variables:
+          DECISIONS_TABLE: !Ref DecisionsTable
+          LOCKS_TABLE: !Ref LocksTable
+          BREAKER_TABLE: !Ref BreakerTable
+          REGISTRY_TABLE: !Ref RegistryTable
+  RecordDecisionFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${Prefix}-record-decision"
+      Runtime: python3.12
+      Handler: controller_lambda.record_decision
+      Code: .
+      Role: !GetAtt LambdaRole.Arn
+      Timeout: 30
+      Environment:
+        Variables:
+          DECISIONS_TABLE: !Ref DecisionsTable
+          LOCKS_TABLE: !Ref LocksTable
+          BREAKER_TABLE: !Ref BreakerTable
+          REGISTRY_TABLE: !Ref RegistryTable
+  RecordReplayInvalidFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${Prefix}-record-replay-invalid"
+      Runtime: python3.12
+      Handler: controller_lambda.record_replay_invalid
+      Code: .
+      Role: !GetAtt LambdaRole.Arn
+      Timeout: 30
+      Environment:
+        Variables:
+          DECISIONS_TABLE: !Ref DecisionsTable
+          LOCKS_TABLE: !Ref LocksTable
+          BREAKER_TABLE: !Ref BreakerTable
+          REGISTRY_TABLE: !Ref RegistryTable
+  RecordRejectionFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${Prefix}-record-rejection"
+      Runtime: python3.12
+      Handler: controller_lambda.record_rejection
+      Code: .
+      Role: !GetAtt LambdaRole.Arn
+      Timeout: 30
+      Environment:
+        Variables:
+          DECISIONS_TABLE: !Ref DecisionsTable
+          LOCKS_TABLE: !Ref LocksTable
+          BREAKER_TABLE: !Ref BreakerTable
+          REGISTRY_TABLE: !Ref RegistryTable
+  AcquireLockFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${Prefix}-acquire-lock"
+      Runtime: python3.12
+      Handler: controller_lambda.acquire_lock
+      Code: .
+      Role: !GetAtt LambdaRole.Arn
+      Timeout: 30
+      Environment:
+        Variables:
+          DECISIONS_TABLE: !Ref DecisionsTable
+          LOCKS_TABLE: !Ref LocksTable
+          BREAKER_TABLE: !Ref BreakerTable
+          REGISTRY_TABLE: !Ref RegistryTable
+  ReleaseLockFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${Prefix}-release-lock"
+      Runtime: python3.12
+      Handler: controller_lambda.release_lock
+      Code: .
+      Role: !GetAtt LambdaRole.Arn
+      Timeout: 30
+      Environment:
+        Variables:
+          DECISIONS_TABLE: !Ref DecisionsTable
+          LOCKS_TABLE: !Ref LocksTable
+          BREAKER_TABLE: !Ref BreakerTable
+          REGISTRY_TABLE: !Ref RegistryTable
+
+  # ------------------------------------------------------------ Step Functions
+  StateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: states.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: clean-retrain-sfn
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource:
+                  - !GetAtt SnapshotFn.Arn
+                  - !GetAtt ResolveVersionsFn.Arn
+                  - !GetAtt CheckIdempotencyFn.Arn
+                  - !GetAtt RecordDecisionFn.Arn
+                  - !GetAtt RecordRejectionFn.Arn
+                  - !GetAtt RecordReplayInvalidFn.Arn
+                  - !GetAtt AcquireLockFn.Arn
+                  - !GetAtt ReleaseLockFn.Arn
+              - Effect: Allow
+                Action: [sagemaker:CreateProcessingJob, sagemaker:DescribeProcessingJob, sagemaker:StopProcessingJob,
+                         sagemaker:AddTags, sagemaker:ListTags]
+                Resource: !Sub "arn:aws:sagemaker:${AWS::Region}:${AWS::AccountId}:processing-job/*"
+              - Effect: Allow
+                Action: [sagemaker:StartPipelineExecution, sagemaker:DescribePipelineExecution]
+                Resource:
+                  - !Sub "arn:aws:sagemaker:${AWS::Region}:${AWS::AccountId}:pipeline/*"
+              - Effect: Allow
+                Action: [events:PutTargets, events:PutRule, events:DescribeRule]
+                Resource: !Sub "arn:aws:events:${AWS::Region}:${AWS::AccountId}:rule/StepFunctionsGetEventsForSageMakerProcessingJobsRule"
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt SageMakerRole.Arn
+                Condition: { StringEquals: { "iam:PassedToService": sagemaker.amazonaws.com } }
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref IncidentTopic
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:GenerateDataKey]
+                Resource: !GetAtt Key.Arn
+
+  StateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: !Sub "${Prefix}-controller"
+      RoleArn: !GetAtt StateMachineRole.Arn
+      DefinitionS3Location: state_machine.asl.json
+      DefinitionSubstitutions:
+        ResolveVersionsFn: !GetAtt ResolveVersionsFn.Arn
+        SnapshotFn: !GetAtt SnapshotFn.Arn
+        CheckIdempotencyFn: !GetAtt CheckIdempotencyFn.Arn
+        RecordDecisionFn: !GetAtt RecordDecisionFn.Arn
+        RecordRejectionFn: !GetAtt RecordRejectionFn.Arn
+        RecordReplayInvalidFn: !GetAtt RecordReplayInvalidFn.Arn
+        AcquireLockFn: !GetAtt AcquireLockFn.Arn
+        ReleaseLockFn: !GetAtt ReleaseLockFn.Arn
+        ProcessingRoleArn: !GetAtt SageMakerRole.Arn
+        ReplayBucket: !Ref ReplayBucket
+        ReplayInstanceType: !Ref ReplayInstanceType
+        IncidentTopicArn: !Ref IncidentTopic
+        RetrainPipelineName: !Ref RetrainPipelineName
+
+Outputs:
+  RawBucket: { Value: !Ref RawBucket }
+  ReplayBucket: { Value: !Ref ReplayBucket }
+  ArtifactsBucket: { Value: !Ref ArtifactsBucket }
+  PipelineRepoUri: { Value: !GetAtt PipelineRepo.RepositoryUri }
+  CompareRepoUri: { Value: !GetAtt CompareRepo.RepositoryUri }
+  RegistryTable: { Value: !Ref RegistryTable }
+  DecisionsTable: { Value: !Ref DecisionsTable }
+  BreakerTable: { Value: !Ref BreakerTable }
+  StateMachineArn: { Value: !Ref StateMachine }
+  SageMakerRoleArn: { Value: !GetAtt SageMakerRole.Arn }
+  KmsKeyArn: { Value: !GetAtt Key.Arn }

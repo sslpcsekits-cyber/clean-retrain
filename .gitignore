@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+*.stream.pkl
+results/reports_regenerated/
+code/aws/packaged.yaml
+code/aws/demo/inputs/
+.ipynb_checkpoints/

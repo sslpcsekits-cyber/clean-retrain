@@ -1,0 +1,9 @@
+{
+  "_comment": "Facts verified manually from Step Functions execution history; the list-executions export does not record the path taken.",
+  "breaker_open_early": ["6e73a40f-0fb8-46f7-b33c-a4bf1df07c34"],
+  "controller_versions": {
+    "v1.0": "deployed 2026-10-15",
+    "v1.1": "deployed 2026-10-18, before 08:56 UTC",
+    "v1.2": "deployed 2026-10-18, before 09:49 UTC"
+  }
+}

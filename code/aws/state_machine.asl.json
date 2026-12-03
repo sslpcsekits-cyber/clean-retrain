@@ -1,0 +1,747 @@
+{
+ "Comment": "CLEAN-Retrain controller. Placeholders ${...} are filled by DefinitionSubstitutions (CloudFormation/SAM/CDK).",
+ "StartAt": "ResolveVersions",
+ "States": {
+  "ResolveVersions": {
+   "Type": "Task",
+   "Resource": "arn:aws:states:::lambda:invoke",
+   "Parameters": {
+    "FunctionName": "${ResolveVersionsFn}",
+    "Payload.$": "$"
+   },
+   "ResultSelector": {
+    "v.$": "$.Payload"
+   },
+   "ResultPath": "$.versions",
+   "Next": "Snapshot",
+   "Retry": [
+    {
+     "ErrorEquals": [
+      "Lambda.TooManyRequestsException",
+      "Lambda.ServiceException",
+      "Lambda.AWSLambdaException",
+      "Lambda.SdkClientException"
+     ],
+     "IntervalSeconds": 2,
+     "BackoffRate": 2.0,
+     "MaxAttempts": 3,
+     "JitterStrategy": "FULL"
+    }
+   ]
+  },
+  "Snapshot": {
+   "Type": "Task",
+   "Resource": "arn:aws:states:::lambda:invoke",
+   "Parameters": {
+    "FunctionName": "${SnapshotFn}",
+    "Payload": {
+     "alarm_id.$": "$.alarm_id",
+     "raw_objects.$": "$.raw_objects",
+     "canonical_version.$": "$.versions.v.canonical"
+    }
+   },
+   "ResultSelector": {
+    "s.$": "$.Payload"
+   },
+   "ResultPath": "$.snapshot",
+   "Next": "CheckIdempotency",
+   "Retry": [
+    {
+     "ErrorEquals": [
+      "Lambda.TooManyRequestsException",
+      "Lambda.ServiceException",
+      "Lambda.AWSLambdaException",
+      "Lambda.SdkClientException"
+     ],
+     "IntervalSeconds": 2,
+     "BackoffRate": 2.0,
+     "MaxAttempts": 3,
+     "JitterStrategy": "FULL"
+    }
+   ]
+  },
+  "CheckIdempotency": {
+   "Type": "Task",
+   "Resource": "arn:aws:states:::lambda:invoke",
+   "Parameters": {
+    "FunctionName": "${CheckIdempotencyFn}",
+    "Payload": {
+     "event_key.$": "$.snapshot.s.event_key",
+     "model_package_group.$": "$.model_package_group"
+    }
+   },
+   "ResultSelector": {
+    "r.$": "$.Payload"
+   },
+   "ResultPath": "$.idem",
+   "Next": "IsDuplicate",
+   "Retry": [
+    {
+     "ErrorEquals": [
+      "Lambda.TooManyRequestsException"
+     ],
+     "IntervalSeconds": 2,
+     "BackoffRate": 2.0,
+     "MaxAttempts": 3,
+     "JitterStrategy": "FULL"
+    }
+   ]
+  },
+  "IsDuplicate": {
+   "Type": "Choice",
+   "Choices": [
+    {
+     "Variable": "$.idem.r.duplicate",
+     "BooleanEquals": true,
+     "Next": "Duplicate"
+    },
+    {
+     "Variable": "$.idem.r.breaker_open",
+     "BooleanEquals": true,
+     "Next": "BreakerOpenEarly"
+    }
+   ],
+   "Default": "PairedReplay"
+  },
+  "Duplicate": {
+   "Type": "Succeed"
+  },
+  "PairedReplay": {
+   "Type": "Parallel",
+   "Branches": [
+    {
+     "StartAt": "ReplayProduction",
+     "States": {
+      "ReplayProduction": {
+       "Type": "Task",
+       "Resource": "arn:aws:states:::sagemaker:createProcessingJob.sync",
+       "Parameters": {
+        "ProcessingJobName.$": "States.Format('cr-prod-{}', States.UUID())",
+        "RoleArn": "${ProcessingRoleArn}",
+        "AppSpecification": {
+         "ImageUri.$": "$.versions.v.production.image_uri",
+         "ContainerEntrypoint": [
+          "python3",
+          "/opt/program/replay_entrypoint.py"
+         ],
+         "ContainerArguments.$": "States.Array('--role', 'production', '--sample-size', States.Format('{}', $.sample_size))"
+        },
+        "ProcessingResources": {
+         "ClusterConfig": {
+          "InstanceCount": 1,
+          "InstanceType": "${ReplayInstanceType}",
+          "VolumeSizeInGB": 30
+         }
+        },
+        "ProcessingInputs": [
+         {
+          "InputName": "raw",
+          "S3Input": {
+           "S3Uri.$": "$.snapshot.s.snapshot_uri",
+           "LocalPath": "/opt/ml/processing/raw",
+           "S3DataType": "S3Prefix",
+           "S3InputMode": "File"
+          }
+         },
+         {
+          "InputName": "manifest",
+          "S3Input": {
+           "S3Uri.$": "$.snapshot.s.manifest_uri",
+           "LocalPath": "/opt/ml/processing/manifest",
+           "S3DataType": "S3Prefix",
+           "S3InputMode": "File"
+          }
+         },
+         {
+          "InputName": "state",
+          "S3Input": {
+           "S3Uri.$": "$.versions.v.production.fitted_state_uri",
+           "LocalPath": "/opt/ml/processing/state",
+           "S3DataType": "S3Prefix",
+           "S3InputMode": "File"
+          }
+         }
+        ],
+        "ProcessingOutputConfig": {
+         "Outputs": [
+          {
+           "OutputName": "features",
+           "S3Output": {
+            "S3Uri.$": "States.Format('s3://${ReplayBucket}/snapshots/{}/prod/', $.snapshot.s.event_key)",
+            "LocalPath": "/opt/ml/processing/output",
+            "S3UploadMode": "EndOfJob"
+           }
+          }
+         ]
+        },
+        "StoppingCondition": {
+         "MaxRuntimeInSeconds": 3600
+        },
+        "Tags": [
+         {
+          "Key": "clean-retrain:stage",
+          "Value": "A-replay-production"
+         }
+        ]
+       },
+       "End": true,
+       "Retry": [
+        {
+         "ErrorEquals": [
+          "SageMaker.AmazonSageMakerException"
+         ],
+         "IntervalSeconds": 5,
+         "BackoffRate": 2.0,
+         "MaxAttempts": 3,
+         "JitterStrategy": "FULL"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "StartAt": "ReplayCanonical",
+     "States": {
+      "ReplayCanonical": {
+       "Type": "Task",
+       "Resource": "arn:aws:states:::sagemaker:createProcessingJob.sync",
+       "Parameters": {
+        "ProcessingJobName.$": "States.Format('cr-canon-{}', States.UUID())",
+        "RoleArn": "${ProcessingRoleArn}",
+        "AppSpecification": {
+         "ImageUri.$": "$.versions.v.canonical.image_uri",
+         "ContainerEntrypoint": [
+          "python3",
+          "/opt/program/replay_entrypoint.py"
+         ],
+         "ContainerArguments.$": "States.Array('--role', 'canonical', '--sample-size', States.Format('{}', $.sample_size))"
+        },
+        "ProcessingResources": {
+         "ClusterConfig": {
+          "InstanceCount": 1,
+          "InstanceType": "${ReplayInstanceType}",
+          "VolumeSizeInGB": 30
+         }
+        },
+        "ProcessingInputs": [
+         {
+          "InputName": "raw",
+          "S3Input": {
+           "S3Uri.$": "$.snapshot.s.snapshot_uri",
+           "LocalPath": "/opt/ml/processing/raw",
+           "S3DataType": "S3Prefix",
+           "S3InputMode": "File"
+          }
+         },
+         {
+          "InputName": "manifest",
+          "S3Input": {
+           "S3Uri.$": "$.snapshot.s.manifest_uri",
+           "LocalPath": "/opt/ml/processing/manifest",
+           "S3DataType": "S3Prefix",
+           "S3InputMode": "File"
+          }
+         },
+         {
+          "InputName": "state",
+          "S3Input": {
+           "S3Uri.$": "$.versions.v.canonical.fitted_state_uri",
+           "LocalPath": "/opt/ml/processing/state",
+           "S3DataType": "S3Prefix",
+           "S3InputMode": "File"
+          }
+         }
+        ],
+        "ProcessingOutputConfig": {
+         "Outputs": [
+          {
+           "OutputName": "features",
+           "S3Output": {
+            "S3Uri.$": "States.Format('s3://${ReplayBucket}/snapshots/{}/canon/', $.snapshot.s.event_key)",
+            "LocalPath": "/opt/ml/processing/output",
+            "S3UploadMode": "EndOfJob"
+           }
+          }
+         ]
+        },
+        "StoppingCondition": {
+         "MaxRuntimeInSeconds": 3600
+        },
+        "Tags": [
+         {
+          "Key": "clean-retrain:stage",
+          "Value": "A-replay-canonical"
+         }
+        ]
+       },
+       "End": true,
+       "Retry": [
+        {
+         "ErrorEquals": [
+          "SageMaker.AmazonSageMakerException"
+         ],
+         "IntervalSeconds": 5,
+         "BackoffRate": 2.0,
+         "MaxAttempts": 3,
+         "JitterStrategy": "FULL"
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "ResultPath": null,
+   "Catch": [
+    {
+     "ErrorEquals": [
+      "States.ALL"
+     ],
+     "ResultPath": "$.error",
+     "Next": "RecordReplayInvalid"
+    }
+   ],
+   "Next": "Compare"
+  },
+  "Compare": {
+   "Type": "Task",
+   "Resource": "arn:aws:states:::sagemaker:createProcessingJob.sync",
+   "Parameters": {
+    "ProcessingJobName.$": "States.Format('cr-compare-{}', States.UUID())",
+    "RoleArn": "${ProcessingRoleArn}",
+    "AppSpecification": {
+     "ImageUri.$": "$.versions.v.canonical.compare_image_uri",
+     "ContainerEntrypoint": [
+      "python3",
+      "/opt/program/compare_entrypoint.py"
+     ]
+    },
+    "ProcessingResources": {
+     "ClusterConfig": {
+      "InstanceCount": 1,
+      "InstanceType": "${ReplayInstanceType}",
+      "VolumeSizeInGB": 30
+     }
+    },
+    "ProcessingInputs": [
+     {
+      "InputName": "prod",
+      "S3Input": {
+       "S3Uri.$": "States.Format('s3://${ReplayBucket}/snapshots/{}/prod/', $.snapshot.s.event_key)",
+       "LocalPath": "/opt/ml/processing/prod",
+       "S3DataType": "S3Prefix",
+       "S3InputMode": "File"
+      }
+     },
+     {
+      "InputName": "canon",
+      "S3Input": {
+       "S3Uri.$": "States.Format('s3://${ReplayBucket}/snapshots/{}/canon/', $.snapshot.s.event_key)",
+       "LocalPath": "/opt/ml/processing/canon",
+       "S3DataType": "S3Prefix",
+       "S3InputMode": "File"
+      }
+     },
+     {
+      "InputName": "reference",
+      "S3Input": {
+       "S3Uri.$": "$.versions.v.canonical.reference_features_uri",
+       "LocalPath": "/opt/ml/processing/reference",
+       "S3DataType": "S3Prefix",
+       "S3InputMode": "File"
+      }
+     },
+     {
+      "InputName": "config",
+      "S3Input": {
+       "S3Uri.$": "$.versions.v.canonical.stage_a_config_uri",
+       "LocalPath": "/opt/ml/processing/config",
+       "S3DataType": "S3Prefix",
+       "S3InputMode": "File"
+      }
+     }
+    ],
+    "ProcessingOutputConfig": {
+     "Outputs": [
+      {
+       "OutputName": "decision",
+       "S3Output": {
+        "S3Uri.$": "States.Format('s3://${ReplayBucket}/snapshots/{}/decision/', $.snapshot.s.event_key)",
+        "LocalPath": "/opt/ml/processing/output",
+        "S3UploadMode": "EndOfJob"
+       }
+      }
+     ]
+    },
+    "StoppingCondition": {
+     "MaxRuntimeInSeconds": 1800
+    }
+   },
+   "ResultPath": null,
+   "Catch": [
+    {
+     "ErrorEquals": [
+      "States.ALL"
+     ],
+     "ResultPath": "$.error",
+     "Next": "RecordReplayInvalid"
+    }
+   ],
+   "Next": "RecordDecision",
+   "Retry": [
+    {
+     "ErrorEquals": [
+      "SageMaker.AmazonSageMakerException"
+     ],
+     "IntervalSeconds": 5,
+     "BackoffRate": 2.0,
+     "MaxAttempts": 3,
+     "JitterStrategy": "FULL"
+    }
+   ]
+  },
+  "RecordDecision": {
+   "Type": "Task",
+   "Resource": "arn:aws:states:::lambda:invoke",
+   "Parameters": {
+    "FunctionName": "${RecordDecisionFn}",
+    "Payload": {
+     "event_key.$": "$.snapshot.s.event_key",
+     "model_package_group.$": "$.model_package_group",
+     "decision_uri.$": "States.Format('s3://${ReplayBucket}/snapshots/{}/decision/decision.json', $.snapshot.s.event_key)"
+    }
+   },
+   "ResultSelector": {
+    "d.$": "$.Payload"
+   },
+   "ResultPath": "$.stage_a",
+   "Next": "Route",
+   "Retry": [
+    {
+     "ErrorEquals": [
+      "Lambda.TooManyRequestsException"
+     ],
+     "IntervalSeconds": 2,
+     "BackoffRate": 2.0,
+     "MaxAttempts": 3,
+     "JitterStrategy": "FULL"
+    }
+   ]
+  },
+  "Route": {
+   "Type": "Choice",
+   "Choices": [
+    {
+     "Variable": "$.stage_a.d.breaker_tripped",
+     "BooleanEquals": true,
+     "Next": "BreakerOpen"
+    },
+    {
+     "Variable": "$.shadow_mode",
+     "BooleanEquals": true,
+     "Next": "ShadowRecorded"
+    },
+    {
+     "Variable": "$.stage_a.d.decision",
+     "StringEquals": "transformation",
+     "Next": "BlockAndNotify"
+    },
+    {
+     "Variable": "$.stage_a.d.decision",
+     "StringEquals": "replay_invalid",
+     "Next": "SetReplayInvalidError"
+    },
+    {
+     "Variable": "$.stage_a.d.decision",
+     "StringEquals": "none",
+     "Next": "NoAction"
+    },
+    {
+     "Or": [
+      {
+       "Variable": "$.stage_a.d.decision",
+       "StringEquals": "raw"
+      },
+      {
+       "Variable": "$.stage_a.d.decision",
+       "StringEquals": "mixed"
+      }
+     ],
+     "Next": "AcquireLock"
+    }
+   ],
+   "Default": "SetReplayInvalidError"
+  },
+  "ShadowRecorded": {
+   "Type": "Succeed",
+   "Comment": "Shadow mode: decision stored; the existing loop runs unchanged."
+  },
+  "NoAction": {
+   "Type": "Succeed"
+  },
+  "BlockAndNotify": {
+   "Type": "Task",
+   "Resource": "arn:aws:states:::sns:publish",
+   "Parameters": {
+    "TopicArn": "${IncidentTopicArn}",
+    "Subject": "CLEAN-Retrain: transformation-layer divergence, retraining blocked",
+    "Message.$": "States.JsonToString($.stage_a)"
+   },
+   "End": true
+  },
+  "ReplayInvalid": {
+   "Type": "Task",
+   "Resource": "arn:aws:states:::sns:publish",
+   "Parameters": {
+    "TopicArn": "${IncidentTopicArn}",
+    "Subject": "CLEAN-Retrain: replay unavailable, failing closed (degraded mode)",
+    "Message.$": "States.JsonToString($)"
+   },
+   "Next": "FailClosed"
+  },
+  "FailClosed": {
+   "Type": "Fail",
+   "Error": "ReplayInvalid",
+   "Cause": "Paired replay unavailable; no unguarded retraining."
+  },
+  "BreakerOpen": {
+   "Type": "Task",
+   "Resource": "arn:aws:states:::sns:publish",
+   "Parameters": {
+    "TopicArn": "${IncidentTopicArn}",
+    "Subject": "CLEAN-Retrain: circuit breaker open, operator review required",
+    "Message.$": "States.JsonToString($.stage_a)"
+   },
+   "End": true
+  },
+  "AcquireLock": {
+   "Type": "Task",
+   "Resource": "arn:aws:states:::lambda:invoke",
+   "Parameters": {
+    "FunctionName": "${AcquireLockFn}",
+    "Payload": {
+     "event_key.$": "$.snapshot.s.event_key",
+     "model_package_group.$": "$.model_package_group"
+    }
+   },
+   "ResultSelector": {
+    "l.$": "$.Payload"
+   },
+   "ResultPath": "$.lock",
+   "Next": "Locked?",
+   "Retry": [
+    {
+     "ErrorEquals": [
+      "Lambda.TooManyRequestsException"
+     ],
+     "IntervalSeconds": 2,
+     "BackoffRate": 2.0,
+     "MaxAttempts": 3,
+     "JitterStrategy": "FULL"
+    }
+   ]
+  },
+  "Locked?": {
+   "Type": "Choice",
+   "Choices": [
+    {
+     "Variable": "$.lock.l.locked",
+     "BooleanEquals": true,
+     "Next": "SetBaselineFlag"
+    }
+   ],
+   "Default": "WaitForLock"
+  },
+  "WaitForLock": {
+   "Type": "Wait",
+   "Seconds": 300,
+   "Next": "AcquireLock"
+  },
+  "StartRetraining": {
+   "Type": "Task",
+   "Resource": "arn:aws:states:::aws-sdk:sagemaker:startPipelineExecution",
+   "Parameters": {
+    "PipelineName": "${RetrainPipelineName}",
+    "ClientRequestToken.$": "$.snapshot.s.event_key",
+    "PipelineParameters": [
+     {
+      "Name": "StageADecision",
+      "Value.$": "$.stage_a.d.decision"
+     },
+     {
+      "Name": "EventKey",
+      "Value.$": "$.snapshot.s.event_key"
+     },
+     {
+      "Name": "RegisterNewBaseline",
+      "Value.$": "$.register_new_baseline"
+     }
+    ]
+   },
+   "ResultSelector": {
+    "arn.$": "$.PipelineExecutionArn"
+   },
+   "ResultPath": "$.exec",
+   "Next": "WaitPipeline"
+  },
+  "WaitPipeline": {
+   "Type": "Wait",
+   "Seconds": 120,
+   "Next": "DescribePipeline"
+  },
+  "DescribePipeline": {
+   "Type": "Task",
+   "Resource": "arn:aws:states:::aws-sdk:sagemaker:describePipelineExecution",
+   "Parameters": {
+    "PipelineExecutionArn.$": "$.exec.arn"
+   },
+   "ResultSelector": {
+    "status.$": "$.PipelineExecutionStatus"
+   },
+   "ResultPath": "$.pipe",
+   "Next": "PipelineDone?"
+  },
+  "PipelineDone?": {
+   "Type": "Choice",
+   "Choices": [
+    {
+     "Variable": "$.pipe.status",
+     "StringEquals": "Executing",
+     "Next": "WaitPipeline"
+    },
+    {
+     "Variable": "$.pipe.status",
+     "StringEquals": "Succeeded",
+     "Next": "ReleaseLock"
+    }
+   ],
+   "Default": "RecordRejection"
+  },
+  "RecordRejection": {
+   "Type": "Task",
+   "Resource": "arn:aws:states:::lambda:invoke",
+   "Parameters": {
+    "FunctionName": "${RecordRejectionFn}",
+    "Payload": {
+     "model_package_group.$": "$.model_package_group"
+    }
+   },
+   "ResultPath": null,
+   "Next": "ReleaseLock",
+   "Retry": [
+    {
+     "ErrorEquals": [
+      "Lambda.TooManyRequestsException"
+     ],
+     "IntervalSeconds": 2,
+     "BackoffRate": 2.0,
+     "MaxAttempts": 3,
+     "JitterStrategy": "FULL"
+    }
+   ]
+  },
+  "ReleaseLock": {
+   "Type": "Task",
+   "Resource": "arn:aws:states:::lambda:invoke",
+   "Parameters": {
+    "FunctionName": "${ReleaseLockFn}",
+    "Payload": {
+     "event_key.$": "$.snapshot.s.event_key",
+     "model_package_group.$": "$.model_package_group"
+    }
+   },
+   "ResultPath": null,
+   "End": true,
+   "Retry": [
+    {
+     "ErrorEquals": [
+      "Lambda.TooManyRequestsException"
+     ],
+     "IntervalSeconds": 2,
+     "BackoffRate": 2.0,
+     "MaxAttempts": 3,
+     "JitterStrategy": "FULL"
+    }
+   ]
+  },
+  "SetBaselineFlag": {
+   "Type": "Choice",
+   "Choices": [
+    {
+     "Variable": "$.stage_a.d.decision",
+     "StringEquals": "raw",
+     "Next": "FlagTrue"
+    }
+   ],
+   "Default": "FlagFalse"
+  },
+  "FlagTrue": {
+   "Type": "Pass",
+   "Result": "true",
+   "ResultPath": "$.register_new_baseline",
+   "Next": "StartRetraining"
+  },
+  "FlagFalse": {
+   "Type": "Pass",
+   "Result": "false",
+   "ResultPath": "$.register_new_baseline",
+   "Next": "StartRetraining"
+  },
+  "BreakerOpenEarly": {
+   "Type": "Task",
+   "Resource": "arn:aws:states:::sns:publish",
+   "Comment": "Breaker checked BEFORE replay: no Processing jobs are started and the alarm key is not claimed.",
+   "Parameters": {
+    "TopicArn": "${IncidentTopicArn}",
+    "Subject": "CLEAN-Retrain: circuit breaker open, alarm not processed",
+    "Message.$": "States.Format('Circuit breaker is open for model group {}. Alarm {} was not processed and no replay was started. Operator review required; re-send the alarm after closing the breaker.', $.model_package_group, $.alarm_id)"
+   },
+   "End": true
+  },
+  "SetReplayInvalidError": {
+   "Type": "Pass",
+   "Result": {
+    "Error": "ReplayInvalid",
+    "Cause": "Pairing check failed in the compare job, or unknown decision"
+   },
+   "ResultPath": "$.error",
+   "Next": "RecordReplayInvalid"
+  },
+  "RecordReplayInvalid": {
+   "Type": "Task",
+   "Resource": "arn:aws:states:::lambda:invoke",
+   "Parameters": {
+    "FunctionName": "${RecordReplayInvalidFn}",
+    "Payload": {
+     "event_key.$": "$.snapshot.s.event_key",
+     "model_package_group.$": "$.model_package_group",
+     "error.$": "$.error"
+    }
+   },
+   "ResultSelector": {
+    "r.$": "$.Payload"
+   },
+   "ResultPath": "$.replay_record",
+   "Catch": [
+    {
+     "ErrorEquals": [
+      "States.ALL"
+     ],
+     "ResultPath": "$.record_error",
+     "Next": "ReplayInvalid"
+    }
+   ],
+   "Next": "ReplayInvalid",
+   "Retry": [
+    {
+     "ErrorEquals": [
+      "Lambda.TooManyRequestsException"
+     ],
+     "IntervalSeconds": 2,
+     "BackoffRate": 2.0,
+     "MaxAttempts": 3,
+     "JitterStrategy": "FULL"
+    }
+   ]
+  }
+ }
+}

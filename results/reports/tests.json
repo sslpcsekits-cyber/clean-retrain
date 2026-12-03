@@ -1,0 +1,45 @@
+{
+  "H1": {
+    "discordant_a_only": 252,
+    "discordant_b_only": 4,
+    "n_pairs": 395,
+    "p": 1.533689029792275e-69,
+    "p_holm": 6.1347561191691e-69,
+    "supported_at_0.05": true
+  },
+  "H2": {
+    "n_fault": 1093,
+    "n_legit": 78,
+    "median_fault": 4.212953098552824e-05,
+    "median_legit": 0.0,
+    "p": 0.005514524355213921,
+    "p_holm": 0.011029048710427841,
+    "supported_at_0.05": true
+  },
+  "H3": {
+    "discordant_a_only": 203,
+    "discordant_b_only": 0,
+    "n_pairs": 395,
+    "p": 7.778769097326427e-62,
+    "p_holm": 2.333630729197928e-61,
+    "supported_at_0.05": true
+  },
+  "H4": {
+    "discordant_a_only": 10,
+    "discordant_b_only": 10,
+    "n_pairs": 60,
+    "p": 0.5880985260009766,
+    "p_holm": 0.5880985260009766,
+    "supported_at_0.05": false
+  },
+  "H3_negative_control_N1": {
+    "SFAR_noRC": 1.0,
+    "SFAR_B0": 0.975,
+    "expectation": "noRC no better than B0 (similar SFAR)"
+  },
+  "H5_descriptive": {
+    "stage_a_secs_per_trigger_median": 0.26866666666666666,
+    "B0_secs_per_retraining_trigger_median": 1.4156666666666666,
+    "note": "B0 runs first in each configuration and pays for building the retraining window and fitting the candidate, so its time per trigger approximates the cost of one retraining step"
+  }
+}

@@ -1,0 +1,11 @@
+# Core library, simulator and analysis (versions used for the reported runs where known)
+numpy>=1.24
+pandas>=2.0
+scipy>=1.10
+scikit-learn==1.6.1      # version used in the Colab runs
+xgboost==3.4.1           # version used in the Colab runs ("gbt" model)
+folktables>=0.0.12       # ACS Income loader
+# AWS reference implementation only:
+boto3>=1.34
+sagemaker>=2.200,<3      # template uses SDK v2 import paths
+joblib>=1.3

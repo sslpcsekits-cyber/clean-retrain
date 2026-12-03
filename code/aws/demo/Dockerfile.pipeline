@@ -1,0 +1,8 @@
+# Build from the repository root:
+#   docker build --platform linux/amd64 -f aws/demo/Dockerfile.pipeline -t <repo>:canon-1 .
+#   docker build --platform linux/amd64 -f aws/demo/Dockerfile.pipeline --build-arg FAULT=F1 -t <repo>:prod-f1 .
+FROM python:3.10-slim
+ARG FAULT=none
+ENV FAULT=${FAULT} PYTHONPATH=/opt/program PYTHONUNBUFFERED=1
+RUN pip install --no-cache-dir numpy==1.24.4 pandas==1.5.3
+COPY aws/demo/my_pipeline.py aws/replay_entrypoint.py /opt/program/

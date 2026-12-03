@@ -1,0 +1,301 @@
+{
+    "Items": [
+        {
+            "created_at": {
+                "N": "1792056273"
+            },
+            "d_pipe": {
+                "S": "0.16666666666666666"
+            },
+            "d_raw": {
+                "S": "0.0025052652414091804"
+            },
+            "decision": {
+                "S": "transformation"
+            },
+            "divergent": {
+                "L": [
+                    {
+                        "S": "bytes_out"
+                    },
+                    {
+                        "S": "bytes_out"
+                    }
+                ]
+            },
+            "evidence_hash": {
+                "S": "b1fd93b3fa884aa82d0bcf3b824c7c8d551eda9a660da3fbeeb238866aded842"
+            },
+            "pk": {
+                "S": "99f491ea2743452f35b7f414438d356a768eef4c23f344c796994cc00b689a8a"
+            },
+            "status": {
+                "S": "DECIDED"
+            }
+        },
+        {
+            "created_at": {
+                "N": "1792213823"
+            },
+            "d_pipe": {
+                "S": "0.16666666666666666"
+            },
+            "d_raw": {
+                "S": "0.0025052652414091804"
+            },
+            "decision": {
+                "S": "transformation"
+            },
+            "divergent": {
+                "L": [
+                    {
+                        "S": "bytes_out"
+                    },
+                    {
+                        "S": "bytes_out"
+                    }
+                ]
+            },
+            "evidence_hash": {
+                "S": "b1fd93b3fa884aa82d0bcf3b824c7c8d551eda9a660da3fbeeb238866aded842"
+            },
+            "pk": {
+                "S": "1371a25f24c5f5604f04a9ad60ba3d1fed6cae3f988e9f56c8427e11574e08d9"
+            },
+            "status": {
+                "S": "DECIDED"
+            }
+        },
+        {
+            "created_at": {
+                "N": "1792214477"
+            },
+            "d_pipe": {
+                "S": "0.16666666666666666"
+            },
+            "d_raw": {
+                "S": "0.0025052652414091804"
+            },
+            "decision": {
+                "S": "transformation"
+            },
+            "divergent": {
+                "L": [
+                    {
+                        "S": "bytes_out"
+                    },
+                    {
+                        "S": "bytes_out"
+                    }
+                ]
+            },
+            "evidence_hash": {
+                "S": "b1fd93b3fa884aa82d0bcf3b824c7c8d551eda9a660da3fbeeb238866aded842"
+            },
+            "pk": {
+                "S": "b9cdf32e2613272f875c709f1d5ddb83192fa225260f4314708739664353b95d"
+            },
+            "status": {
+                "S": "DECIDED"
+            }
+        },
+        {
+            "pk": {
+                "S": "096ec7f1a7bda587fcbf5395733ae1081f952b9639acf5f9284b9155fc58b4e1"
+            },
+            "created_at": {
+                "N": "1792081953"
+            },
+            "status": {
+                "S": "IN_PROGRESS"
+            }
+        },
+        {
+            "created_at": {
+                "N": "1792050158"
+            },
+            "d_pipe": {
+                "S": "0.0"
+            },
+            "d_raw": {
+                "S": "0.6893566162082675"
+            },
+            "decision": {
+                "S": "raw"
+            },
+            "divergent": {
+                "L": []
+            },
+            "evidence_hash": {
+                "S": "033388fb36247d358969298a6735e1f9c137c4f441f7da98de68134b90993679"
+            },
+            "pk": {
+                "S": "2206dde9ef614a8341710cef82edaf425a4379c93c4b89baf5951deeb490597b"
+            },
+            "status": {
+                "S": "DECIDED"
+            }
+        },
+        {
+            "created_at": {
+                "N": "1792049033"
+            },
+            "d_pipe": {
+                "S": "0.0"
+            },
+            "d_raw": {
+                "S": "0.0025052652414091804"
+            },
+            "decision": {
+                "S": "none"
+            },
+            "divergent": {
+                "L": []
+            },
+            "evidence_hash": {
+                "S": "bc389e249b5958f470d47fff9b4cf6f120a896897aba8f159a93532d744310a3"
+            },
+            "pk": {
+                "S": "5e0daa89d42da16f61bb114cb5c17e593fa26b43dd9e418c75f2a23eefa3fee0"
+            },
+            "status": {
+                "S": "DECIDED"
+            }
+        },
+        {
+            "created_at": {
+                "N": "1792213055"
+            },
+            "d_pipe": {
+                "S": "0.16666666666666666"
+            },
+            "d_raw": {
+                "S": "0.0025052652414091804"
+            },
+            "decision": {
+                "S": "transformation"
+            },
+            "divergent": {
+                "L": [
+                    {
+                        "S": "bytes_out"
+                    },
+                    {
+                        "S": "bytes_out"
+                    }
+                ]
+            },
+            "evidence_hash": {
+                "S": "b1fd93b3fa884aa82d0bcf3b824c7c8d551eda9a660da3fbeeb238866aded842"
+            },
+            "pk": {
+                "S": "7b4a62f9bd833337370f3dcb2916a65832466798b3e7ceac6c75ee2cfa9db6a6"
+            },
+            "status": {
+                "S": "DECIDED"
+            }
+        },
+        {
+            "created_at": {
+                "N": "1792214231"
+            },
+            "d_pipe": {
+                "S": "0.16666666666666666"
+            },
+            "d_raw": {
+                "S": "0.0025052652414091804"
+            },
+            "decision": {
+                "S": "transformation"
+            },
+            "divergent": {
+                "L": [
+                    {
+                        "S": "bytes_out"
+                    },
+                    {
+                        "S": "bytes_out"
+                    }
+                ]
+            },
+            "evidence_hash": {
+                "S": "b1fd93b3fa884aa82d0bcf3b824c7c8d551eda9a660da3fbeeb238866aded842"
+            },
+            "pk": {
+                "S": "08b7d5d66aabf7fbc9aa5d0034a5374053470888ee2cff47a60f2598834746fd"
+            },
+            "status": {
+                "S": "DECIDED"
+            }
+        },
+        {
+            "pk": {
+                "S": "0dcb0c390cddcbe13d0a2895748105648f2192ceb3c256398d62f1b14566bb25"
+            },
+            "status": {
+                "S": "IN_PROGRESS"
+            },
+            "created_at": {
+                "N": "1792213719"
+            }
+        },
+        {
+            "pk": {
+                "S": "fc48bac1228d55d90bcbb736a1bffd586519b0aa6d1fb3598b53ee4423d88f61"
+            },
+            "status": {
+                "S": "IN_PROGRESS"
+            },
+            "created_at": {
+                "N": "1792050929"
+            }
+        },
+        {
+            "pk": {
+                "S": "b6e0285c4362ea380fc88f75ab89f1347345cb64dc11686b07839544aaa08d09"
+            },
+            "created_at": {
+                "N": "1792082469"
+            },
+            "status": {
+                "S": "IN_PROGRESS"
+            }
+        },
+        {
+            "created_at": {
+                "N": "1792211778"
+            },
+            "d_pipe": {
+                "S": "0.16666666666666666"
+            },
+            "d_raw": {
+                "S": "0.0025052652414091804"
+            },
+            "decision": {
+                "S": "transformation"
+            },
+            "divergent": {
+                "L": [
+                    {
+                        "S": "bytes_out"
+                    },
+                    {
+                        "S": "bytes_out"
+                    }
+                ]
+            },
+            "evidence_hash": {
+                "S": "b1fd93b3fa884aa82d0bcf3b824c7c8d551eda9a660da3fbeeb238866aded842"
+            },
+            "pk": {
+                "S": "caf6fc800c8c29d7d1e8a6c4fab33c9694198e2745a5b77894482516c48d4760"
+            },
+            "status": {
+                "S": "DECIDED"
+            }
+        }
+    ],
+    "Count": 12,
+    "ScannedCount": 12,
+    "ConsumedCapacity": null
+}
